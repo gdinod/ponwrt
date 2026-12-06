@@ -1,0 +1,78 @@
+name: Build test firmware (eip93 + kTLS)
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout eip93 branch
+        uses: actions/checkout@v6
+        with:
+          ref: eip93
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h /
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl \
+            device-tree-compiler flex gawk gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf python3 \
+            python3-docutils python3-pip python3-ply python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ponwrt-dl-tf-eip93-${{ github.run_id }}
+          restore-keys: |
+            ponwrt-dl-tf-eip93-
+            ponwrt-dl-an7581-
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure an7581 with kTLS and EIP93
+        run: |
+          ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
+          printf '%s\n' \
+            'CONFIG_PACKAGE_kmod-ktls=m' \
+            'CONFIG_PACKAGE_kmod-eip93=m' \
+            '# CONFIG_PACKAGE_kmod-tls is not set' \
+            '# CONFIG_PACKAGE_kmod-crypto-hw-eip93 is not set' >> .config
+          make defconfig
+          echo "=== effective crypto config ==="
+          grep -E 'CONFIG_PACKAGE_kmod-(ktls|eip93|tls|crypto-hw-eip93)|CONFIG_CRYPTO_DEV_EIP93|^CONFIG_TLS|CONFIG_TLS_DEVICE|CONFIG_TLS_TOE' .config || true
+
+      - name: Download sources
+        run: make download -j"$(nproc)" V=s || true
+
+      - name: Build firmware
+        run: make -j"$(nproc)"
+
+      - name: Collect TF image
+        run: |
+          mkdir -p out
+          find bin/targets/airoha -name '*xg-040g-tf*' -exec cp -v {} out/ \;
+          sha256sum out/* | tee out/sha256sums.txt
+
+      - name: Upload test firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-eip93-tf
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
