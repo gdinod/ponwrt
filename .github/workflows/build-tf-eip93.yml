@@ -1,4 +1,4 @@
-name: Build TF firmware (eip93 + kTLS + AF_ALG + lan1 fix, with ccache/dl/build caches)
+name: Build TF firmware v12 (eip93 + kTLS + AF_ALG + lan1 fix + restore helpers)
 on:
   workflow_dispatch:
 
@@ -128,6 +128,101 @@ jobs:
           ls -l files/etc/init.d/lan1fix files/etc/rc.d/S99lan1fix
           sh -n files/etc/init.d/lan1fix && echo "lan1fix syntax OK"
 
+      - name: Bake in restore helpers (npu page, dnsguard, files installer)
+        working-directory: owrt
+        run: |
+          set -e
+          mkdir -p files/usr/share/ponwrt-files/ruby files/etc/init.d files/etc/rc.d files/etc/uci-defaults
+          mkdir -p files/usr/libexec/rpcd files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d
+          mkdir -p files/www/luci-static/resources/view/airoha_npu
+          B=https://raw.githubusercontent.com/rchen14b/luci-app-airoha-npu/main
+          wget -qO files/usr/libexec/rpcd/luci.airoha_npu $B/root/usr/libexec/rpcd/luci.airoha_npu
+          wget -qO files/usr/share/luci/menu.d/luci-app-airoha-npu.json $B/root/usr/share/luci/menu.d/luci-app-airoha-npu.json
+          wget -qO files/usr/share/rpcd/acl.d/luci-app-airoha-npu.json $B/root/usr/share/rpcd/acl.d/luci-app-airoha-npu.json
+          wget -qO files/www/luci-static/resources/view/airoha_npu/status.js $B/htdocs/luci-static/resources/view/airoha_npu/status.js
+          chmod 0755 files/usr/libexec/rpcd/luci.airoha_npu
+          ls -l files/usr/libexec/rpcd/luci.airoha_npu files/www/luci-static/resources/view/airoha_npu/status.js
+
+          REPO=https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53
+          wget -qO /tmp/Packages.gz $REPO/packages/Packages.gz || true
+          if [ -s /tmp/Packages.gz ]; then gunzip -c /tmp/Packages.gz > /tmp/Packages; fi
+          for p in libruby4.0 libyaml ruby ruby-date ruby-digest ruby-io-console ruby-json ruby-openssl ruby-psych ruby-stringio ruby-strscan ruby-yaml; do
+            fn=$(awk -v pkg="$p" '$1=="Package:"{cur=$2} $1=="Filename:"{if(cur==pkg) print $2}' /tmp/Packages 2>/dev/null | head -1)
+            if [ -n "$fn" ]; then
+              wget -qO "files/usr/share/ponwrt-files/ruby/$p.apk" "https://downloads.immortalwrt.org/$fn" && echo "fetched $p" || echo "warn: download failed $p"
+            else
+              echo "warn: $p not found in Packages index"
+            fi
+          done
+          cp /tmp/Packages files/usr/share/ponwrt-files/ruby/Packages-index 2>/dev/null || true
+          ls -1 files/usr/share/ponwrt-files/ruby | wc -l
+
+          cat > files/etc/init.d/ponwrt-files <<'PF'
+          #!/bin/sh /etc/rc.common
+          START=96
+          STOP=10
+
+          start() {
+            mkdir -p /etc/openclash/config /etc/openclash/custom /root/speedmon /root/stab
+            if [ -d /usr/share/ponwrt-files/ruby ]; then
+              if ! ruby -ryaml -e 'puts 1' >/dev/null 2>&1; then
+                logger -t ponwrt-files "installing bundled ruby stdlib apks"
+                apk add --allow-untrusted /usr/share/ponwrt-files/ruby/*.apk >>/tmp/ponwrt-files.log 2>&1 || logger -t ponwrt-files "ruby apk install failed"
+              fi
+            fi
+            [ -x /etc/init.d/wg1 ] && /etc/init.d/wg1 enabled && /etc/init.d/wg1 start
+            [ -x /etc/init.d/lan1fix ] && /etc/init.d/lan1fix enabled || true
+            logger -t ponwrt-files "done"
+          }
+
+          stop() { :; }
+          PF
+          chmod 0755 files/etc/init.d/ponwrt-files
+          ln -sf ../init.d/ponwrt-files files/etc/rc.d/S96ponwrt-files
+
+          cat > files/etc/init.d/dnsguard <<'DG'
+          #!/bin/sh /etc/rc.common
+          START=97
+          STOP=10
+
+          start() {
+            (
+              sleep 30
+              prev=""
+              while true; do
+                if netstat -ln 2>/dev/null | grep -q ':7874 '; then state=up; else state=down; fi
+                if [ "$state" != "$prev" ]; then
+                  if [ "$state" = "down" ]; then
+                    for i in 1 2 3 4 5 6; do uci set firewall.@redirect[$i].enabled=0 2>/dev/null; done
+                    logger -t dnsguard "clash down: ProxyDNS redirects disabled"
+                  else
+                    for i in 1 2 3 4 5 6; do uci set firewall.@redirect[$i].enabled=1 2>/dev/null; done
+                    logger -t dnsguard "clash up: ProxyDNS redirects enabled"
+                  fi
+                  uci commit firewall 2>/dev/null
+                  fw4 reload >/dev/null 2>&1
+                  prev=$state
+                fi
+                sleep 60
+              done
+            ) &
+          }
+
+          stop() { :; }
+          DG
+          chmod 0755 files/etc/init.d/dnsguard
+          ln -sf ../init.d/dnsguard files/etc/rc.d/S97dnsguard
+
+          cat > files/etc/uci-defaults/95-openclash-dirs <<'UD'
+          #!/bin/sh
+          mkdir -p /etc/openclash/config /etc/openclash/custom /etc/openclash/core
+          [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1
+          exit 0
+          UD
+          chmod 0755 files/etc/uci-defaults/95-openclash-dirs
+          sh -n files/etc/init.d/ponwrt-files && echo "ponwrt-files syntax OK"
+          sh -n files/etc/init.d/dnsguard && echo "dnsguard syntax OK"
+
       - name: Install feeds
         working-directory: owrt
         run: |
@@ -191,7 +286,8 @@ jobs:
           echo "== target =="
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
           echo "== optional packages diagnostic =="
-          for s in wireguard-tools curl ruby lua lua5.1 luci-lua-runtime ucode-mod-lua luci-app-airoha-npu; do
+          for s in wireguard-tools curl ruby lua lua5.1 luci-lua-runtime ucode-mod-lua luci-app-airoha-npu \
+                   ruby-psych ruby-yaml ruby-json ruby-openssl ruby-digest ruby-stringio ruby-strscan ruby-date ruby-io-console libruby libyaml; do
             if grep -qx "config PACKAGE_${s}" tmp/.config-package.in 2>/dev/null; then has=yes; else has=no; fi
             got=$(grep -c "^CONFIG_PACKAGE_${s}=y$" .config || true)
             echo "  ${s}: symbol=${has} in_config=${got}"
