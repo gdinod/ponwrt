@@ -71,6 +71,17 @@ jobs:
           echo "== after =="
           grep -n "reset-assert-us\|reset-deassert-us" $DTS
 
+      - name: Neutralise hardware gcm(aes) selection (multi-entry SG corruption)
+        working-directory: owrt
+        run: |
+          set -e
+          P=$(ls package/kernel/eip93/patches/047-*.patch)
+          echo "patch: $P"
+          grep -n "EIP93_CRA_PRIORITY + 1" "$P"
+          sed -i 's/EIP93_CRA_PRIORITY + 1,/EIP93_CRA_PRIORITY - 100,/' "$P"
+          echo "== after =="
+          grep -n "cra_priority" "$P"
+
       - name: Bake in lan1fix init script (safety net)
         working-directory: owrt
         run: |
@@ -160,6 +171,15 @@ jobs:
           CONFIG_PACKAGE_libopenssl-afalg=y
           CONFIG_PACKAGE_openssl-util=y
           CONFIG_PACKAGE_ktls-bench=y
+          CONFIG_PACKAGE_luci-lua-runtime=y
+          CONFIG_PACKAGE_ucode-mod-lua=y
+          CONFIG_PACKAGE_lua=y
+          CONFIG_PACKAGE_lua5.1=y
+          CONFIG_PACKAGE_ruby=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_luci-app-airoha-npu=y
+
           # CONFIG_PACKAGE_kmod-tls is not set
           # CONFIG_PACKAGE_kmod-crypto-hw-eip93 is not set
           CFG
@@ -170,9 +190,14 @@ jobs:
           grep -E "^CONFIG_PACKAGE_kmod-(eip93|ktls|crypto-(authenc|des|md5|sha1|sha256|cbc|ecb|ctr|ghash|gcm|ccm))=" .config || true
           echo "== target =="
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
+          echo "== soft check (lua bridge, not fatal) =="
+          for s in luci-lua-runtime ucode-mod-lua lua lua5.1; do
+            if grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then echo "OK: ${s}"; else echo "optional-missing: ${s}"; fi
+          done
+
           echo "== hard check =="
           fail=0
-          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util ktls-bench; do
+          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util ktls-bench wireguard-tools curl ruby luci-app-airoha-npu; do
             if ! grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then
               echo "MISSING: CONFIG_PACKAGE_${s}=y"
               fail=1
