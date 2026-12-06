@@ -1,4 +1,4 @@
-name: Build TF firmware (eip93 + kTLS + lan1 cold-boot fix)
+name: Build TF firmware (eip93 + kTLS + AF_ALG + lan1 fix, with ccache/dl/build caches)
 on:
   workflow_dispatch:
 
@@ -14,6 +14,37 @@ jobs:
           ref: eip93
           path: owrt
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: owrt/ccache
+          key: owrt-ccache-eip93-${{ github.sha }}
+          restore-keys: |
+            owrt-ccache-eip93-
+
+      - name: Restore source package cache (dl/)
+        uses: actions/cache@v4
+        with:
+          path: owrt/dl
+          key: owrt-dl-eip93-v1
+          restore-keys: |
+            owrt-dl-eip93-
+
+      - name: Restore build_dir and staging_dir (incremental build)
+        uses: actions/cache@v4
+        with:
+          path: |
+            owrt/build_dir
+            owrt/staging_dir
+          key: owrt-build-eip93-${{ github.sha }}
+          restore-keys: |
+            owrt-build-eip93-
+
+      - name: Cache status after restore
+        run: |
+          du -sh owrt/ccache owrt/dl owrt/build_dir owrt/staging_dir 2>/dev/null || true
+          ccache --version | head -1 || true
+
       - name: Free build space
         run: |
           df -h /
@@ -27,7 +58,7 @@ jobs:
           sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
             gettext git libncurses-dev libssl-dev python3-setuptools python3-dev \
             rsync swig unzip zlib1g-dev file wget curl xz-utils ca-certificates \
-            asciidoc binutils bzip2 libelf-dev patch unzip zstd cpio time
+            asciidoc binutils bzip2 libelf-dev patch unzip zstd cpio time ccache
 
       - name: Apply lan1 cold-boot PHY reset-timing patch
         working-directory: owrt
@@ -97,7 +128,9 @@ jobs:
         run: |
           ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
           cat >> .config <<'CFG'
-          CONFIG_PACKAGE_kmod-crypto-authenc=y
+          CONFIG_CCACHE=y
+CONFIG_CCACHE_DIR="/home/runner/work/ponwrt/ponwrt/owrt/ccache"
+CONFIG_PACKAGE_kmod-crypto-authenc=y
           CONFIG_PACKAGE_kmod-crypto-des=y
           CONFIG_PACKAGE_kmod-crypto-md5=y
           CONFIG_PACKAGE_kmod-crypto-sha1=y
@@ -110,6 +143,16 @@ jobs:
           CONFIG_PACKAGE_kmod-crypto-ccm=y
           CONFIG_PACKAGE_kmod-eip93=y
           CONFIG_PACKAGE_kmod-ktls=y
+          CONFIG_CRYPTO_USER_API=y
+          CONFIG_CRYPTO_USER_API_SKCIPHER=y
+          CONFIG_CRYPTO_USER_API_AEAD=y
+          CONFIG_CRYPTO_USER_API_HASH=y
+          CONFIG_PACKAGE_kmod-crypto-user=y
+          CONFIG_PACKAGE_libopenssl-afalg=y
+          CONFIG_PACKAGE_openssl-util=y
+          CONFIG_PACKAGE_eip93-test=y
+          CONFIG_PACKAGE_eip93-hw-test=y
+          CONFIG_PACKAGE_ktls-bench=y
           # CONFIG_PACKAGE_kmod-tls is not set
           # CONFIG_PACKAGE_kmod-crypto-hw-eip93 is not set
           CFG
@@ -122,7 +165,7 @@ jobs:
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
           echo "== hard check =="
           fail=0
-          for s in kmod-eip93 kmod-ktls; do
+          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util eip93-test eip93-hw-test ktls-bench; do
             if ! grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then
               echo "MISSING: CONFIG_PACKAGE_${s}=m"
               fail=1
@@ -137,7 +180,15 @@ jobs:
 
       - name: Build firmware
         working-directory: owrt
-        run: make -j"$(nproc)" V=s
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/owrt/ccache
+          CCACHE_MAXSIZE: 5G
+        run: |
+          export PATH="/usr/lib/ccache:$PATH"
+          ccache -z || true
+          make -j"$(nproc)" V=s
+          echo "== ccache stats =="
+          ccache -s || true
 
       - name: Collect TF image and package list
         working-directory: owrt
@@ -150,6 +201,7 @@ jobs:
           cat out/kmds.txt
           sha256sum out/*.itb | tee out/sha256sums.txt
           ls -l out
+          du -sh ../ccache ../dl ../build_dir ../staging_dir 2>/dev/null | tee out/cache-stats.txt || true
 
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
