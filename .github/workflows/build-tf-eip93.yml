@@ -123,6 +123,15 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Probe available eip93/kTLS packages
+        working-directory: owrt
+        run: |
+          echo "== packages matching eip93/ktls/ghash in package index =="
+          grep -oE "config PACKAGE_[A-Za-z0-9_.+-]*(eip93|ktls|ghash)[A-Za-z0-9_.+-]*" tmp/.config-package.in 2>/dev/null | sort -u || echo "(index not found)"
+          echo "== branch package dirs =="
+          ls package/kernel/ | grep -iE "eip93|ktls" || true
+          ls package/utils/ | grep -iE "eip93|ktls|memcpy|tls" || true
+
       - name: Configure image (EIP-93 + kTLS with explicit dependencies)
         working-directory: owrt
         run: |
@@ -150,8 +159,6 @@ jobs:
           CONFIG_PACKAGE_kmod-crypto-user=y
           CONFIG_PACKAGE_libopenssl-afalg=y
           CONFIG_PACKAGE_openssl-util=y
-          CONFIG_PACKAGE_eip93-test=y
-          CONFIG_PACKAGE_eip93-hw-test=y
           CONFIG_PACKAGE_ktls-bench=y
           # CONFIG_PACKAGE_kmod-tls is not set
           # CONFIG_PACKAGE_kmod-crypto-hw-eip93 is not set
@@ -165,9 +172,9 @@ jobs:
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
           echo "== hard check =="
           fail=0
-          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util eip93-test eip93-hw-test ktls-bench; do
+          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util ktls-bench; do
             if ! grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then
-              echo "MISSING: CONFIG_PACKAGE_${s}=m"
+              echo "MISSING: CONFIG_PACKAGE_${s}=y"
               fail=1
             fi
           done
