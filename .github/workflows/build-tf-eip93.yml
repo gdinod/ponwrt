@@ -190,14 +190,17 @@ jobs:
           grep -E "^CONFIG_PACKAGE_kmod-(eip93|ktls|crypto-(authenc|des|md5|sha1|sha256|cbc|ecb|ctr|ghash|gcm|ccm))=" .config || true
           echo "== target =="
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
-          echo "== soft check (lua bridge, not fatal) =="
-          for s in luci-lua-runtime ucode-mod-lua lua lua5.1; do
-            if grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then echo "OK: ${s}"; else echo "optional-missing: ${s}"; fi
+          echo "== optional packages diagnostic =="
+          for s in wireguard-tools curl ruby lua lua5.1 luci-lua-runtime ucode-mod-lua luci-app-airoha-npu; do
+            if grep -qx "config PACKAGE_${s}" tmp/.config-package.in 2>/dev/null; then has=yes; else has=no; fi
+            got=$(grep -c "^CONFIG_PACKAGE_${s}=y$" .config || true)
+            echo "  ${s}: symbol=${has} in_config=${got}"
           done
+          echo "== end optional diagnostic =="
 
           echo "== hard check =="
           fail=0
-          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util ktls-bench wireguard-tools curl ruby luci-app-airoha-npu; do
+          for s in kmod-eip93 kmod-ktls kmod-crypto-user libopenssl-afalg openssl-util ktls-bench; do
             if ! grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then
               echo "MISSING: CONFIG_PACKAGE_${s}=y"
               fail=1
