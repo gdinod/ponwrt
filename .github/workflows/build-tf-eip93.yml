@@ -39,45 +39,52 @@ jobs:
           sed -i 's/reset-deassert-us = <20000>;/reset-deassert-us = <500000>;/' $DTS
           echo "== after =="
           grep -n "reset-assert-us\|reset-deassert-us" $DTS
-          echo "== en8811 node =="
-          sed -n '/en8811:/,/^\t};/p' $DTS
 
-      - name: Bake in lan1 bounce safety net
+      - name: Bake in lan1fix init script (safety net)
         working-directory: owrt
         run: |
-          mkdir -p files/etc
-          cat > files/etc/rc.local <<'RC'
-          #!/bin/sh
-          # Cold-boot safety net for XG-040G-TF: the EN8811H 2.5G PHY can come up
-          # with link up but a dead RX path (no FDB entries, ARP dead downstream).
-          # Bounce the port once the PHY reports carrier, then verify FDB entries.
-          (
-            sleep 8
-            i=0
-            while [ "$(cat /sys/class/net/lan1/operstate 2>/dev/null)" != "up" ] && [ $i -lt 40 ]; do
-              sleep 1
-              i=$((i+1))
-            done
-            logger -t lan1boot "bounce lan1 start state=$(cat /sys/class/net/lan1/operstate 2>/dev/null) carrier=$(cat /sys/class/net/lan1/carrier 2>/dev/null)"
-            ip link set lan1 down
-            sleep 1
-            ip link set lan1 up
-            sleep 20
-            n=$(bridge fdb show dev lan1 2>/dev/null | wc -l)
-            logger -t lan1boot "lan1 macs=$n"
-            if [ "$n" -lt 5 ]; then
+          mkdir -p files/etc/init.d files/etc/rc.d
+          cat > files/etc/init.d/lan1fix <<'RC'
+          #!/bin/sh /etc/rc.common
+          # PonWrt on XG-040G-TF: the 2.5G EN8811H PHY can come up with link up but
+          # a dead RX path on cold boot. Bounce the port once, verify FDB entries.
+          START=99
+          STOP=10
+
+          start() {
+            (
+              sleep 8
+              i=0
+              while [ "$(cat /sys/class/net/lan1/operstate 2>/dev/null)" != "up" ] && [ $i -lt 40 ]; do
+                sleep 1
+                i=$((i+1))
+              done
+              logger -t lan1fix "bounce start state=$(cat /sys/class/net/lan1/operstate 2>/dev/null) carrier=$(cat /sys/class/net/lan1/carrier 2>/dev/null)"
               ip link set lan1 down
               sleep 1
               ip link set lan1 up
               sleep 20
               n=$(bridge fdb show dev lan1 2>/dev/null | wc -l)
-              logger -t lan1boot "lan1 macs after retry=$n"
-            fi
-          ) &
-          exit 0
+              logger -t lan1fix "lan1 macs=$n"
+              if [ "$n" -lt 5 ]; then
+                ip link set lan1 down
+                sleep 1
+                ip link set lan1 up
+                sleep 20
+                n=$(bridge fdb show dev lan1 2>/dev/null | wc -l)
+                logger -t lan1fix "lan1 macs after retry=$n"
+              fi
+            ) &
+          }
+
+          stop() {
+            :
+          }
           RC
-          chmod 0755 files/etc/rc.local
-          cat files/etc/rc.local
+          chmod 0755 files/etc/init.d/lan1fix
+          ln -sf ../init.d/lan1fix files/etc/rc.d/S99lan1fix
+          ls -l files/etc/init.d/lan1fix files/etc/rc.d/S99lan1fix
+          sh -n files/etc/init.d/lan1fix && echo "lan1fix syntax OK"
 
       - name: Install feeds
         working-directory: owrt
@@ -85,21 +92,44 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Configure image (EIP-93 + kTLS)
+      - name: Configure image (EIP-93 + kTLS with explicit dependencies)
         working-directory: owrt
         run: |
           ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
           cat >> .config <<'CFG'
-          CONFIG_PACKAGE_kmod-ktls=m
+          CONFIG_PACKAGE_kmod-crypto-authenc=m
+          CONFIG_PACKAGE_kmod-crypto-des=m
+          CONFIG_PACKAGE_kmod-crypto-md5=m
+          CONFIG_PACKAGE_kmod-crypto-sha1=m
+          CONFIG_PACKAGE_kmod-crypto-sha256=m
+          CONFIG_PACKAGE_kmod-crypto-cbc=m
+          CONFIG_PACKAGE_kmod-crypto-ecb=m
+          CONFIG_PACKAGE_kmod-crypto-ctr=m
+          CONFIG_PACKAGE_kmod-crypto-ghash=m
+          CONFIG_PACKAGE_kmod-crypto-gcm=m
+          CONFIG_PACKAGE_kmod-crypto-ccm=m
           CONFIG_PACKAGE_kmod-eip93=m
+          CONFIG_PACKAGE_kmod-ktls=m
           # CONFIG_PACKAGE_kmod-tls is not set
           # CONFIG_PACKAGE_kmod-crypto-hw-eip93 is not set
           CFG
           make defconfig
-          echo "== crypto config =="
-          grep -E "CONFIG_(TLS|TLS_DEVICE|TLS_TOE|CRYPTO_DEV_EIP93|PACKAGE_kmod-(ktls|eip93|tls|crypto-hw-eip93))\b" .config || true
+          echo "== crypto symbols =="
+          grep -E "^(CONFIG_(TLS|TLS_DEVICE|TLS_TOE|CRYPTO_DEV_EIP93)|# CONFIG_(TLS|CRYPTO_DEV_EIP93))" .config || true
+          echo "== package symbols =="
+          grep -E "^CONFIG_PACKAGE_kmod-(eip93|ktls|crypto-(authenc|des|md5|sha1|sha256|cbc|ecb|ctr|ghash|gcm|ccm))=" .config || true
           echo "== target =="
-          grep -E "CONFIG_TARGET_airoha_an7581_(DEVICE_)?|DEVICE_nokia_xg-040g-tf-ubi" .config | head -20
+          grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
+          echo "== hard check =="
+          fail=0
+          for s in kmod-eip93 kmod-ktls; do
+            if ! grep -q "^CONFIG_PACKAGE_${s}=m$" .config; then
+              echo "MISSING: CONFIG_PACKAGE_${s}=m"
+              fail=1
+            fi
+          done
+          [ "$fail" -eq 0 ] && echo "ALL CRYPTO PACKAGES ENABLED"
+          exit $fail
 
       - name: Download sources
         working-directory: owrt
@@ -109,12 +139,16 @@ jobs:
         working-directory: owrt
         run: make -j"$(nproc)" V=s
 
-      - name: Collect TF image
+      - name: Collect TF image and package list
         working-directory: owrt
         run: |
           mkdir -p out
           find bin/targets/airoha -name '*xg-040g-tf*' -exec cp -v {} out/ \;
-          sha256sum out/* | tee out/sha256sums.txt
+          echo "== installed kmods of interest ==" | tee out/kmds.txt
+          find bin/targets/airoha -name '*eip93*' -o -name '*ktls*' >> out/kmds.txt 2>/dev/null || true
+          ls bin/targets/airoha/*/packages/ 2>/dev/null | grep -iE "eip93|ktls" >> out/kmds.txt || true
+          cat out/kmds.txt
+          sha256sum out/*.itb | tee out/sha256sums.txt
           ls -l out
 
       - name: Upload test firmware
