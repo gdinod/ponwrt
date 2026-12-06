@@ -129,8 +129,8 @@ jobs:
           ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
           cat >> .config <<'CFG'
           CONFIG_CCACHE=y
-CONFIG_CCACHE_DIR="/home/runner/work/ponwrt/ponwrt/owrt/ccache"
-CONFIG_PACKAGE_kmod-crypto-authenc=y
+          CONFIG_CCACHE_DIR="/home/runner/work/ponwrt/ponwrt/owrt/ccache"
+          CONFIG_PACKAGE_kmod-crypto-authenc=y
           CONFIG_PACKAGE_kmod-crypto-des=y
           CONFIG_PACKAGE_kmod-crypto-md5=y
           CONFIG_PACKAGE_kmod-crypto-sha1=y
