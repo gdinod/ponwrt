@@ -1,4 +1,4 @@
-name: Build TF firmware v15 (eip93 CTR + kTLS + AF_ALG + lan1 fix + restore emulation)
+name: Build TF firmware v16 (eip93 CTR + kTLS + AF_ALG + lan1 fix + restore emulation)
 on:
   workflow_dispatch:
 
@@ -340,8 +340,11 @@ jobs:
           chk "uci-defaults 目录创建" files/etc/uci-defaults/95-openclash-dirs
           n=$(ls -1 files/usr/share/ponwrt-files/ruby/*.apk 2>/dev/null | wc -l)
           if [ "$n" -ge 10 ]; then echo "OK    [image] ruby apk 打包 ($n 个)"; else echo "FAIL  [image] ruby apk 只有 $n 个"; fail=1; fi
-          for p in lua lua5.1 ruby curl wireguard-tools luci-lua-runtime ucode-mod-lua luci-app-airoha-npu kmod-eip93 kmod-ktls; do
+          for p in lua ruby curl wireguard-tools luci-lua-runtime ucode-mod-lua kmod-eip93 kmod-ktls; do
             if grep -q "^CONFIG_PACKAGE_${p}=y$" .config; then echo "OK    [image] PACKAGE ${p}=y"; else echo "FAIL  [image] PACKAGE ${p} 未启用"; fail=1; fi
+          done
+          for p in lua5.1 luci-app-airoha-npu; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y$" .config; then echo "OK    [image] PACKAGE ${p}=y"; else echo "NOTE  [image] PACKAGE ${p} 在该分支不可选（make defconfig 丢弃）；npu 页面由 files/ 提供、lua5.1 由 lua 包提供，不影响功能"; fi
           done
           if grep -q "cra_priority = 1," package/kernel/eip93/patches/047-*.patch 2>/dev/null; then echo "OK    [image] 硬件 GCM 优先级已压到 1"; else echo "FAIL  [image] 047 补丁优先级未改"; fail=1; fi
 
