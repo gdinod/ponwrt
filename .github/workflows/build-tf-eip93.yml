@@ -1,4 +1,4 @@
-name: Build TF firmware v12 (eip93 + kTLS + AF_ALG + lan1 fix + restore helpers)
+name: Build TF firmware v13 (eip93 + kTLS + AF_ALG + lan1 fix + restore helpers)
 on:
   workflow_dispatch:
 
@@ -143,19 +143,19 @@ jobs:
           chmod 0755 files/usr/libexec/rpcd/luci.airoha_npu
           ls -l files/usr/libexec/rpcd/luci.airoha_npu files/www/luci-static/resources/view/airoha_npu/status.js
 
-          REPO=https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53
-          wget -qO /tmp/Packages.gz $REPO/packages/Packages.gz || true
-          if [ -s /tmp/Packages.gz ]; then gunzip -c /tmp/Packages.gz > /tmp/Packages; fi
-          for p in libruby4.0 libyaml ruby ruby-date ruby-digest ruby-io-console ruby-json ruby-openssl ruby-psych ruby-stringio ruby-strscan ruby-yaml; do
-            fn=$(awk -v pkg="$p" '$1=="Package:"{cur=$2} $1=="Filename:"{if(cur==pkg) print $2}' /tmp/Packages 2>/dev/null | head -1)
+          REPO=https://downloads.immortalwrt.org/snapshots/packages/aarch64_cortex-a53/packages
+          wget -qO /tmp/idx.html "$REPO/" || true
+          for p in ruby libruby4.0 libyaml ruby-psych ruby-yaml ruby-json ruby-openssl ruby-digest ruby-stringio ruby-strscan ruby-date ruby-io-console; do
+            fn=$(grep -oE "href=\"${p}-[0-9][^\"]*\.apk\"" /tmp/idx.html | sed 's/href="//;s/"//' | sort -V | tail -1)
             if [ -n "$fn" ]; then
-              wget -qO "files/usr/share/ponwrt-files/ruby/$p.apk" "https://downloads.immortalwrt.org/$fn" && echo "fetched $p" || echo "warn: download failed $p"
+              wget -qO "files/usr/share/ponwrt-files/ruby/${fn}" "$REPO/${fn}" && echo "fetched $fn" || echo "WARN: download failed $fn"
             else
-              echo "warn: $p not found in Packages index"
+              echo "WARN: no candidate for $p"
             fi
           done
-          cp /tmp/Packages files/usr/share/ponwrt-files/ruby/Packages-index 2>/dev/null || true
-          ls -1 files/usr/share/ponwrt-files/ruby | wc -l
+          n=$(ls -1 files/usr/share/ponwrt-files/ruby/*.apk 2>/dev/null | wc -l)
+          echo "ruby apk count = $n"
+          if [ "$n" -lt 10 ]; then echo "ERROR: ruby apks incomplete ($n < 10)"; exit 1; fi
 
           cat > files/etc/init.d/ponwrt-files <<'PF'
           #!/bin/sh /etc/rc.common
