@@ -1,4 +1,4 @@
-name: Build TF firmware v14 (eip93 CTR + kTLS + AF_ALG + lan1 fix + fast cache)
+name: Build TF firmware v15 (eip93 CTR + kTLS + AF_ALG + lan1 fix + restore emulation)
 on:
   workflow_dispatch:
 
@@ -314,6 +314,52 @@ jobs:
           [ "$fail" -eq 0 ] && echo "ALL CRYPTO PACKAGES ENABLED"
           exit $fail
 
+      - name: Emulate post-flash restore (offline checklist)
+        working-directory: owrt
+        run: |
+          set -u
+          fail=0
+          warn=0
+          chk() { if [ -e "$2" ]; then echo "OK    [image] $1"; else echo "FAIL  [image] $1 (缺少 $2)"; fail=1; fi; }
+          chkmode() { m=$(stat -c %a "$2" 2>/dev/null || echo none); if [ "$m" = "$3" ]; then echo "OK    [mode]  $1 ($m)"; else echo "FAIL  [mode]  $1 ($m != $3)"; fail=1; fi; }
+          warnp() { echo "WARN  [external] $1 -> 刷机后用存档恢复：$2"; warn=$((warn+1)); }
+
+          echo "== A. 镜像必须自带（sysupgrade -k 不保留 /usr /www /root 下的自定义文件）=="
+          chk "NPU rpcd 脚本" files/usr/libexec/rpcd/luci.airoha_npu
+          chkmode "NPU rpcd 可执行" files/usr/libexec/rpcd/luci.airoha_npu 755
+          chk "NPU menu.d" files/usr/share/luci/menu.d/luci-app-airoha-npu.json
+          chk "NPU acl.d" files/usr/share/rpcd/acl.d/luci-app-airoha-npu.json
+          chk "NPU status.js" files/www/luci-static/resources/view/airoha_npu/status.js
+          chk "lan1fix 脚本" files/etc/init.d/lan1fix
+          chkmode "lan1fix 可执行" files/etc/init.d/lan1fix 755
+          chk "lan1fix 自启链接" files/etc/rc.d/S99lan1fix
+          chk "ponwrt-files 脚本" files/etc/init.d/ponwrt-files
+          chk "ponwrt-files 自启链接" files/etc/rc.d/S96ponwrt-files
+          chk "dnsguard 脚本" files/etc/init.d/dnsguard
+          chk "dnsguard 自启链接" files/etc/rc.d/S97dnsguard
+          chk "uci-defaults 目录创建" files/etc/uci-defaults/95-openclash-dirs
+          n=$(ls -1 files/usr/share/ponwrt-files/ruby/*.apk 2>/dev/null | wc -l)
+          if [ "$n" -ge 10 ]; then echo "OK    [image] ruby apk 打包 ($n 个)"; else echo "FAIL  [image] ruby apk 只有 $n 个"; fail=1; fi
+          for p in lua lua5.1 ruby curl wireguard-tools luci-lua-runtime ucode-mod-lua luci-app-airoha-npu kmod-eip93 kmod-ktls; do
+            if grep -q "^CONFIG_PACKAGE_${p}=y$" .config; then echo "OK    [image] PACKAGE ${p}=y"; else echo "FAIL  [image] PACKAGE ${p} 未启用"; fail=1; fi
+          done
+          if grep -q "cra_priority = 1," package/kernel/eip93/patches/047-*.patch 2>/dev/null; then echo "OK    [image] 硬件 GCM 优先级已压到 1"; else echo "FAIL  [image] 047 补丁优先级未改"; fail=1; fi
+
+          echo "== B. 走 /etc/config（sysupgrade -k 自动保留；镜像内不应有同名文件以免覆盖）=="
+          for c in network dhcp firewall openclash system dropbear upnpd; do
+            if [ -f files/etc/config/$c ]; then echo "WARN  [config] files/etc/config/$c 会覆盖设备配置"; warn=$((warn+1)); else echo "OK    [config] /etc/config/$c 由设备保留"; fi
+          done
+
+          echo "== C. 镜像不含、需刷后恢复（仅提示，不计失败）=="
+          warnp "OpenClash 程序+配置+核心" "router-config/oc-full-20261207.tar.gz"
+          warnp "WireGuard 私钥 / wg1-up.sh / init.d/wg1" "router-config/ponwrt-backup-20261129/custom-v2.tar.gz"
+          warnp "夜间测速与看门狗 speedmon/stab" "custom2.tar.gz 的 root/speedmon 与 root/stab"
+
+          mkdir -p out
+          { echo "post-flash restore checklist ($(date -u))"; echo "image-required failures: $fail"; echo "external/config warnings: $warn"; } | tee out/restore-checklist.txt
+          if [ "$fail" -ne 0 ]; then echo "EMULATION FAILED"; exit 1; fi
+          echo "POST-FLASH RESTORE EMULATION PASSED"
+
       - name: Download sources
         working-directory: owrt
         run: make download -j"$(nproc)" V=s || true
@@ -348,6 +394,15 @@ jobs:
           sha256sum out/*.itb | tee out/sha256sums.txt
           ls -l out
           du -sh ../ccache ../dl ../build_dir ../staging_dir 2>/dev/null | tee out/cache-stats.txt || true
+
+      - name: Summarise ccache hit rate
+        working-directory: owrt
+        run: |
+          echo "== ccache -s ==" ; ccache -s || true
+          echo "== dirs ==" ; du -sh ../ccache ../dl 2>/dev/null || true
+          { echo "ccache summary $(date -u)"; ccache -s; } > out/ccache-summary.txt || true
+          cat out/ccache-summary.txt || true
+          ls -l out/
 
       - name: Upload test firmware
         uses: actions/upload-artifact@v4
