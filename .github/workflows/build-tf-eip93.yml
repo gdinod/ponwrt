@@ -1,4 +1,4 @@
-name: Build TF firmware v17 (hw GCM restored + tail_align planner default + 3 small fixes)
+name: Build TF firmware v18 (tail_align default set inside 039, the patch that adds it)
 on:
   workflow_dispatch:
 
@@ -85,13 +85,16 @@ jobs:
           echo "patch: $P"
           grep -n "EIP93_CRA_PRIORITY + 1" "$P"
           if grep -q "EIP93_CRA_PRIORITY + 1" "$P"; then echo "OK: hw gcm(aes) keeps priority above generic"; else echo "FATAL: hw priority was lowered"; exit 1; fi
-          for f in package/kernel/eip93/patches/040-*.patch package/kernel/eip93/patches/041-*.patch package/kernel/eip93/patches/042-*.patch; do
-            grep -q "static bool skcipher_tail_align;" "$f" && sed -i 's/static bool skcipher_tail_align;/static bool skcipher_tail_align = true;/' "$f"
-          done
-          grep -c "skcipher_tail_align = true" package/kernel/eip93/patches/040-*.patch package/kernel/eip93/patches/041-*.patch package/kernel/eip93/patches/042-*.patch
-          grep -q "static bool skcipher_tail_align = true;" package/kernel/eip93/patches/040-*.patch || { echo "FATAL: tail_align default not set"; exit 1; }
-          echo "== tail_align patch status =="
-          grep -n "skcipher_tail_align" package/kernel/eip93/patches/040-*.patch | head -3
+          # 039 ADDS the declaration as a "+" line. 040/041/042 only rewrite MODULE_PARM_DESC,
+          # which is why v17 (which edited 040-042) still built a module defaulting to false.
+          D=$(ls package/kernel/eip93/patches/039-*.patch)
+          echo "patch: $D"
+          grep -q "^+static bool skcipher_tail_align;$" "$D" || { echo "FATAL: 039 no longer adds the declaration as a + line"; exit 1; }
+          sed -i 's|^+static bool skcipher_tail_align;$|+static bool skcipher_tail_align = true;|' "$D"
+          grep -q "^+static bool skcipher_tail_align = true;$" "$D" || { echo "FATAL: tail_align default not applied to 039"; exit 1; }
+          echo "== tail_align declaration after patch =="
+          grep -n "skcipher_tail_align" "$D" | head -4
+          grep -n "MODULE_PARM_DESC(skcipher_tail_align" "$D" | head -2 || true
 
 
       - name: Bake in lan1fix init script (safety net)
@@ -263,6 +266,58 @@ jobs:
           KTLS
           chmod 0755 files/root/stab/ktlsprobe.sh
           sh -n files/root/stab/ktlsprobe.sh && echo "ktlsprobe syntax OK"
+
+      - name: Bake in eip93 hardening (module autoload w/ tail_align=Y + guard script + cron)
+        working-directory: owrt
+        run: |
+          set -e
+          mkdir -p files/etc/modules.d files/root/stab files/etc/uci-defaults
+          cat > files/etc/modules.d/99-eip93-ktls <<'MOD'
+          crypto-hw-eip93 skcipher_tail_align=Y
+          tls
+          MOD
+          cat > files/root/stab/eip93guard.sh <<'GUARD'
+          #!/bin/sh
+          # eip93guard: 校验硬件 GCM 是否仍在生效（刷机/升级后回归会立刻暴露）
+          CSV=/root/stab/eip93.csv
+          LOG=/root/stab/eip93.log
+          [ -f "$CSV" ] || echo "ts,driver,priority,tail_align,bench,gcm3" > "$CSV"
+          ts=$(date "+%Y-%m-%dT%H:%M:%S")
+          blk=$(awk '/^name[[:space:]]*: gcm\(aes\)$/{f=1} f&&/^driver/{print $3; exit}' /proc/crypto 2>/dev/null)
+          prio=$(awk '/^name[[:space:]]*: gcm\(aes\)$/{f=1} f&&/^priority/{print $3; exit}' /proc/crypto 2>/dev/null)
+          ta=$(cat /sys/module/crypto_hw_eip93/parameters/skcipher_tail_align 2>/dev/null)
+          bench=$(/usr/bin/ktls-bench -s 5120 -n 2048 -r 1 -w 0 2>/dev/null | awk -F" " '/^# gbps/{print $NF}')
+          gcm3=$(/usr/bin/ktls-bench -s 8192 -n 2048 -r 1 -w 0 2>/dev/null | awk -F" " '/^# gbps/{print $NF}')
+          verdict=ok
+          [ "$blk" = "gcm-aes-eip93" ] || verdict=fail-driver
+          [ "$ta" = "Y" ] || verdict=fail-tailalign
+          [ "$bench" = "verified=plaintext" ] || verdict=fail-bench
+          [ "$gcm3" = "verified=plaintext" ] || verdict=fail-bench8192
+          echo "$ts,$blk,$prio,$ta,$bench,$gcm3" >> "$CSV"
+          [ $(wc -l < "$CSV") -gt 2000 ] && sed -i "2,501d" "$CSV"
+          if [ "$verdict" != "ok" ]; then
+            logger -t eip93guard "FAIL $verdict driver=$blk prio=$prio tail_align=$ta bench=$bench bench8192=$gcm3"
+            echo "$ts FAIL $verdict" >> "$LOG"
+          else
+            echo "$ts ok $blk prio=$prio tail_align=$ta $bench $gcm3" >> "$LOG"
+          fi
+          [ $(wc -l < "$LOG") -gt 2000 ] && sed -i "2,1001d" "$LOG"
+          echo "$verdict driver=$blk prio=$prio tail_align=$ta bench=$bench bench8192=$gcm3"
+          GUARD
+          chmod 0755 files/root/stab/eip93guard.sh
+          cat > files/etc/uci-defaults/96-eip93-cron <<'CRON'
+          #!/bin/sh
+          C=/etc/crontabs/root
+          [ -f "$C" ] || : > "$C"
+          grep -q eip93guard.sh "$C" || echo "30 6 * * * /root/stab/eip93guard.sh" >> "$C"
+          /etc/init.d/cron restart >/dev/null 2>&1
+          exit 0
+          CRON
+          chmod 0755 files/etc/uci-defaults/96-eip93-cron
+          sh -n files/root/stab/eip93guard.sh
+          echo "== modules.d =="; cat files/etc/modules.d/99-eip93-ktls
+          echo "== guard bytes =="; wc -c files/root/stab/eip93guard.sh
+
 
       - name: Install feeds
         working-directory: owrt
