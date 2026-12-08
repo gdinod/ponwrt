@@ -244,23 +244,23 @@ jobs:
         run: |
           mkdir -p files/root/stab
           cat > files/root/stab/ktlsprobe.sh <<'KTLS'
-#!/bin/sh
-# 间歇性数据损坏探针：每 30 分钟跑 4 个尺寸，各 3 次，记录失败次数
-CSV=/root/stab/ktls.csv
-modprobe eip93 2>/dev/null
-[ -f "$CSV" ] || echo "ts,sz8192,sz16384,sz1232,sz5120,note" > "$CSV"
-probe() {
-  sz=$1; f=0
-  for i in 1 2 3; do
-    r=$(ktls-bench -d rx -c gcm -s $sz -n 2048 -r 2 -w 1 2>&1 | grep -cE "mismatch")
-    f=$((f+r))
-  done
-  echo $f
-}
-a=$(probe 8192); b=$(probe 16384); c=$(probe 1232); d=$(probe 5120)
-[ $(wc -l < "$CSV") -gt 2000 ] && sed -i '2,1001d' "$CSV"
-echo "$(date +%s),$a,$b,$c,$d,per3runs" >> "$CSV"
-KTLS
+          #!/bin/sh
+          # 间歇性数据损坏探针：每 30 分钟跑 4 个尺寸，各 3 次，记录失败次数
+          CSV=/root/stab/ktls.csv
+          modprobe eip93 2>/dev/null
+          [ -f "$CSV" ] || echo "ts,sz8192,sz16384,sz1232,sz5120,note" > "$CSV"
+          probe() {
+            sz=$1; f=0
+            for i in 1 2 3; do
+              r=$(ktls-bench -d rx -c gcm -s $sz -n 2048 -r 2 -w 1 2>&1 | grep -cE "mismatch")
+              f=$((f+r))
+            done
+            echo $f
+          }
+          a=$(probe 8192); b=$(probe 16384); c=$(probe 1232); d=$(probe 5120)
+          [ $(wc -l < "$CSV") -gt 2000 ] && sed -i '2,1001d' "$CSV"
+          echo "$(date +%s),$a,$b,$c,$d,per3runs" >> "$CSV"
+          KTLS
           chmod 0755 files/root/stab/ktlsprobe.sh
           sh -n files/root/stab/ktlsprobe.sh && echo "ktlsprobe syntax OK"
 
