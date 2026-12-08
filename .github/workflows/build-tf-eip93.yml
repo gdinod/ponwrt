@@ -1,4 +1,4 @@
-name: Build TF firmware v19 (v18 + real module name in ktlsprobe + probe cron in image)
+name: Build TF firmware v20 (v19 + ruby json/yaml in image + sysupgrade keep for OpenClash)
 on:
   workflow_dispatch:
 
@@ -242,6 +242,19 @@ jobs:
           sh -n files/etc/init.d/ponwrt-files && echo "ponwrt-files syntax OK"
           sh -n files/etc/init.d/dnsguard && echo "dnsguard syntax OK"
 
+      - name: Bake sysupgrade keep list (OpenClash + /root survive flashing)
+        working-directory: owrt
+        run: |
+          set -e
+          mkdir -p files/etc
+          cat > files/etc/sysupgrade.conf <<'SU'
+          ## paths preserved across sysupgrade (additive to /lib/upgrade/keep.d)
+          /etc/init.d/openclash
+          /etc/openclash/
+          /usr/share/openclash/
+          /root/
+          SU
+          echo "== sysupgrade.conf =="; cat files/etc/sysupgrade.conf
       - name: Bake ktlsprobe with the real module name (crypto-hw-eip93, not eip93)
         working-directory: owrt
         run: |
@@ -368,6 +381,9 @@ jobs:
           CONFIG_PACKAGE_lua=y
           CONFIG_PACKAGE_lua5.1=y
           CONFIG_PACKAGE_ruby=y
+          CONFIG_PACKAGE_ruby-json=y
+          CONFIG_PACKAGE_ruby-yaml=y
+          CONFIG_PACKAGE_ruby-psych=y
           CONFIG_PACKAGE_wireguard-tools=y
           CONFIG_PACKAGE_curl=y
           CONFIG_PACKAGE_luci-app-airoha-npu=y
@@ -380,6 +396,8 @@ jobs:
           grep -E "^(CONFIG_(TLS|TLS_DEVICE|TLS_TOE|CRYPTO_DEV_EIP93)|# CONFIG_(TLS|CRYPTO_DEV_EIP93))" .config || true
           echo "== package symbols =="
           grep -E "^CONFIG_PACKAGE_kmod-(eip93|ktls|crypto-(authenc|des|md5|sha1|sha256|cbc|ecb|ctr|ghash|gcm|ccm))=" .config || true
+          for s in ruby-json ruby-yaml ruby-psych; do grep -q "^CONFIG_PACKAGE_$s=y" .config || { echo "FATAL: $s not enabled in .config"; exit 1; }; done
+          echo "== ruby gems enabled =="
           echo "== target =="
           grep -E "DEVICE_nokia_xg-040g-tf-ubi=y" .config | head -3
           echo "== optional packages diagnostic =="
