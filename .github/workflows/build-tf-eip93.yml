@@ -250,11 +250,36 @@ jobs:
           cat > files/etc/sysupgrade.conf <<'SU'
           ## paths preserved across sysupgrade (additive to /lib/upgrade/keep.d)
           /etc/init.d/openclash
+          /etc/init.d/wg1
           /etc/openclash/
+          /etc/wireguard/
           /usr/share/openclash/
+          /etc/rc.d/
           /root/
           SU
           echo "== sysupgrade.conf =="; cat files/etc/sysupgrade.conf
+
+      - name: Bake first-boot service enabler (OpenClash + wg1 auto-enable after flash)
+        working-directory: owrt
+        run: |
+          set -e
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/96-enable-services <<'ES'
+          #!/bin/sh
+          # rc.d symlinks are not covered by every keep list; make enablement self-healing.
+          if [ -x /etc/init.d/openclash ]; then
+            /etc/init.d/openclash enable >/dev/null 2>&1 || true
+            if [ "$(uci -q get openclash.config.enable)" != "1" ]; then
+              uci set openclash.config.enable=1
+              uci commit openclash
+            fi
+            logger -t ponwrt-files "openclash enabled after flash"
+          fi
+          [ -x /etc/init.d/wg1 ] && { /etc/init.d/wg1 enable >/dev/null 2>&1 || true; }
+          exit 0
+          ES
+          chmod 0755 files/etc/uci-defaults/96-enable-services
+          sh -n files/etc/uci-defaults/96-enable-services && echo "96-enable-services syntax OK"
       - name: Bake ktlsprobe with the real module name (crypto-hw-eip93, not eip93)
         working-directory: owrt
         run: |
