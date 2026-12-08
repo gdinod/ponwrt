@@ -1,4 +1,4 @@
-name: Build TF firmware v20 (v19 + ruby json/yaml in image + sysupgrade keep for OpenClash)
+name: Build TF firmware v22 (v21 + baked wg1-up.sh)
 on:
   workflow_dispatch:
 
@@ -256,9 +256,29 @@ jobs:
           /usr/share/openclash/
           /etc/rc.d/
           /root/
+          /usr/bin/wg1-up.sh
           SU
           echo "== sysupgrade.conf =="; cat files/etc/sysupgrade.conf
 
+      - name: Bake wg1-up.sh (init script referenced the missing /usr/bin path)
+        working-directory: owrt
+        run: |
+          set -e
+          mkdir -p files/usr/bin
+          cat > files/usr/bin/wg1-up.sh <<'WU'
+          #!/bin/sh
+          # wg1 = tunnel to aliyun VPS 47.108.86.196:5697 (inbound only, no default route)
+          [ -f /etc/wireguard/wg1.key ] || exit 1
+          ip link show wg1 >/dev/null 2>&1 || ip link add dev wg1 type wireguard
+          wg set wg1 private-key /etc/wireguard/wg1.key listen-port 50542
+          wg set wg1 peer VbB40QWE3RcbaFmW5I6VeesuYe2vF+5NexFIw8b6ByI= \
+             endpoint 47.108.86.196:5697 allowed-ips 0.0.0.0/0,::/0 persistent-keepalive 25
+          ip addr replace 10.254.254.2/24 dev wg1
+          ip link set dev wg1 mtu 1380 up
+          WU
+          chmod +x files/usr/bin/wg1-up.sh
+          sh -n files/usr/bin/wg1-up.sh
+          echo "== wg1-up.sh baked =="; ls -l files/usr/bin/wg1-up.sh; head -3 files/usr/bin/wg1-up.sh
       - name: Bake first-boot service enabler (OpenClash + wg1 auto-enable after flash)
         working-directory: owrt
         run: |
