@@ -1,4 +1,4 @@
-name: Build TF firmware v16 (eip93 CTR + kTLS + AF_ALG + lan1 fix + restore emulation)
+name: Build TF firmware v17 (hw GCM restored + tail_align planner default + 3 small fixes)
 on:
   workflow_dispatch:
 
@@ -77,19 +77,22 @@ jobs:
           echo "== after =="
           grep -n "reset-assert-us\|reset-deassert-us" $DTS
 
-      - name: Force hw gcm(aes) priority to 1 so kernel always picks software GCM (see doc 30.10)
+      - name: Keep hw gcm(aes) winning priority + default skcipher_tail_align to true (proven clean on live hw 12-08)
         working-directory: owrt
         run: |
           set -e
           P=$(ls package/kernel/eip93/patches/047-*.patch)
           echo "patch: $P"
           grep -n "EIP93_CRA_PRIORITY + 1" "$P"
-          sed -i 's/EIP93_CRA_PRIORITY + 1,/1,/' "$P"
-          echo "== patched gcm registration =="
-          grep -n -A3 "cra_priority" "$P" | head -12
-          if grep -q "cra_priority = 1," "$P"; then echo "OK: hw gcm(aes) priority forced to 1 (below generic 100)"; else echo "FATAL: priority patch not applied"; exit 1; fi
-          echo "== after =="
-          grep -n "cra_priority" "$P"
+          if grep -q "EIP93_CRA_PRIORITY + 1" "$P"; then echo "OK: hw gcm(aes) keeps priority above generic"; else echo "FATAL: hw priority was lowered"; exit 1; fi
+          for f in package/kernel/eip93/patches/040-*.patch package/kernel/eip93/patches/041-*.patch package/kernel/eip93/patches/042-*.patch; do
+            grep -q "static bool skcipher_tail_align;" "$f" && sed -i 's/static bool skcipher_tail_align;/static bool skcipher_tail_align = true;/' "$f"
+          done
+          grep -c "skcipher_tail_align = true" package/kernel/eip93/patches/040-*.patch package/kernel/eip93/patches/041-*.patch package/kernel/eip93/patches/042-*.patch
+          grep -q "static bool skcipher_tail_align = true;" package/kernel/eip93/patches/040-*.patch || { echo "FATAL: tail_align default not set"; exit 1; }
+          echo "== tail_align patch status =="
+          grep -n "skcipher_tail_align" package/kernel/eip93/patches/040-*.patch | head -3
+
 
       - name: Bake in lan1fix init script (safety net)
         working-directory: owrt
@@ -176,7 +179,7 @@ jobs:
             if [ -d /usr/share/ponwrt-files/ruby ]; then
               if ! ruby -ryaml -e 'puts 1' >/dev/null 2>&1; then
                 logger -t ponwrt-files "installing bundled ruby stdlib apks"
-                apk add --allow-untrusted /usr/share/ponwrt-files/ruby/*.apk >>/tmp/ponwrt-files.log 2>&1 || logger -t ponwrt-files "ruby apk install failed"
+                apk add --no-network --allow-untrusted /usr/share/ponwrt-files/ruby/*.apk >>/tmp/ponwrt-files.log 2>&1 || logger -t ponwrt-files "ruby apk install failed"
               fi
             fi
             [ -x /etc/init.d/wg1 ] && /etc/init.d/wg1 enabled && /etc/init.d/wg1 start
@@ -225,12 +228,41 @@ jobs:
           cat > files/etc/uci-defaults/95-openclash-dirs <<'UD'
           #!/bin/sh
           mkdir -p /etc/openclash/config /etc/openclash/custom /etc/openclash/core
+          for f in /etc/openclash/*.yaml; do
+            [ -e "$f" ] || continue
+            [ -e "/etc/openclash/config/${f##*/}" ] || cp "$f" /etc/openclash/config/
+          done
           [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart >/dev/null 2>&1
           exit 0
           UD
           chmod 0755 files/etc/uci-defaults/95-openclash-dirs
           sh -n files/etc/init.d/ponwrt-files && echo "ponwrt-files syntax OK"
           sh -n files/etc/init.d/dnsguard && echo "dnsguard syntax OK"
+
+      - name: Bake ktlsprobe with modprobe eip93 (night probe must hit hw GCM)
+        working-directory: owrt
+        run: |
+          mkdir -p files/root/stab
+          cat > files/root/stab/ktlsprobe.sh <<'KTLS'
+#!/bin/sh
+# 间歇性数据损坏探针：每 30 分钟跑 4 个尺寸，各 3 次，记录失败次数
+CSV=/root/stab/ktls.csv
+modprobe eip93 2>/dev/null
+[ -f "$CSV" ] || echo "ts,sz8192,sz16384,sz1232,sz5120,note" > "$CSV"
+probe() {
+  sz=$1; f=0
+  for i in 1 2 3; do
+    r=$(ktls-bench -d rx -c gcm -s $sz -n 2048 -r 2 -w 1 2>&1 | grep -cE "mismatch")
+    f=$((f+r))
+  done
+  echo $f
+}
+a=$(probe 8192); b=$(probe 16384); c=$(probe 1232); d=$(probe 5120)
+[ $(wc -l < "$CSV") -gt 2000 ] && sed -i '2,1001d' "$CSV"
+echo "$(date +%s),$a,$b,$c,$d,per3runs" >> "$CSV"
+KTLS
+          chmod 0755 files/root/stab/ktlsprobe.sh
+          sh -n files/root/stab/ktlsprobe.sh && echo "ktlsprobe syntax OK"
 
       - name: Install feeds
         working-directory: owrt
@@ -346,7 +378,7 @@ jobs:
           for p in lua5.1 luci-app-airoha-npu; do
             if grep -q "^CONFIG_PACKAGE_${p}=y$" .config; then echo "OK    [image] PACKAGE ${p}=y"; else echo "NOTE  [image] PACKAGE ${p} 在该分支不可选（make defconfig 丢弃）；npu 页面由 files/ 提供、lua5.1 由 lua 包提供，不影响功能"; fi
           done
-          if grep -q "cra_priority = 1," package/kernel/eip93/patches/047-*.patch 2>/dev/null; then echo "OK    [image] 硬件 GCM 优先级已压到 1"; else echo "FAIL  [image] 047 补丁优先级未改"; fail=1; fi
+          if grep -q "EIP93_CRA_PRIORITY + 1" package/kernel/eip93/patches/047-*.patch 2>/dev/null; then echo "OK    [image] hw gcm(aes) priority keeps winning"; else echo "FAIL  [image] hw gcm priority was lowered"; fail=1; fi
 
           echo "== B. 走 /etc/config（sysupgrade -k 自动保留；镜像内不应有同名文件以免覆盖）=="
           for c in network dhcp firewall openclash system dropbear upnpd; do
