@@ -1,4 +1,4 @@
-name: Build TF firmware v18 (tail_align default set inside 039, the patch that adds it)
+name: Build TF firmware v19 (v18 + real module name in ktlsprobe + probe cron in image)
 on:
   workflow_dispatch:
 
@@ -242,7 +242,7 @@ jobs:
           sh -n files/etc/init.d/ponwrt-files && echo "ponwrt-files syntax OK"
           sh -n files/etc/init.d/dnsguard && echo "dnsguard syntax OK"
 
-      - name: Bake ktlsprobe with modprobe eip93 (night probe must hit hw GCM)
+      - name: Bake ktlsprobe with the real module name (crypto-hw-eip93, not eip93)
         working-directory: owrt
         run: |
           mkdir -p files/root/stab
@@ -250,7 +250,7 @@ jobs:
           #!/bin/sh
           # 间歇性数据损坏探针：每 30 分钟跑 4 个尺寸，各 3 次，记录失败次数
           CSV=/root/stab/ktls.csv
-          modprobe eip93 2>/dev/null
+          modprobe crypto-hw-eip93 2>/dev/null
           [ -f "$CSV" ] || echo "ts,sz8192,sz16384,sz1232,sz5120,note" > "$CSV"
           probe() {
             sz=$1; f=0
@@ -310,6 +310,7 @@ jobs:
           C=/etc/crontabs/root
           [ -f "$C" ] || : > "$C"
           grep -q eip93guard.sh "$C" || echo "30 6 * * * /root/stab/eip93guard.sh" >> "$C"
+          grep -q ktlsprobe "$C" || echo "*/30 * * * * /root/stab/ktlsprobe.sh" >> "$C"
           /etc/init.d/cron restart >/dev/null 2>&1
           exit 0
           CRON
