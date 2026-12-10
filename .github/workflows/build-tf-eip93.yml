@@ -1,4 +1,4 @@
-name: Build TF firmware v22 (v21 + baked wg1-up.sh)
+name: Build TF firmware v23 (v22 + PPE per-flow counters enabled)
 on:
   workflow_dispatch:
 
@@ -96,6 +96,16 @@ jobs:
           grep -n "skcipher_tail_align" "$D" | head -4
           grep -n "MODULE_PARM_DESC(skcipher_tail_align" "$D" | head -2 || true
 
+      - name: Enable CONFIG_NET_AIROHA_FLOW_STATS (PPE per-flow counters)
+        working-directory: owrt
+        run: |
+          set -e
+          C=target/linux/airoha/an7581/config-6.18
+          [ -f "$C" ] || { echo "FATAL: $C missing"; exit 1; }
+          sed -i 's|^# CONFIG_NET_AIROHA_FLOW_STATS is not set$|CONFIG_NET_AIROHA_FLOW_STATS=y|' "$C"
+          grep -q "^CONFIG_NET_AIROHA_FLOW_STATS=y$" "$C" || { echo "FATAL: flow stats not enabled"; exit 1; }
+          echo "== AIROHA symbols in $C =="
+          grep -n "NET_AIROHA" "$C"
 
       - name: Bake in lan1fix init script (safety net)
         working-directory: owrt
@@ -535,6 +545,15 @@ jobs:
           echo "== ccache stats =="
           ccache -s --verbose || true
           ccache -s --verbose > out/ccache.txt 2>&1 || true
+
+      - name: Verify FLOW_STATS landed in the built kernel config
+        run: |
+          set -e
+          CFG=$(ls owrt/build_dir/*/linux-airoha_an7581/.config 2>/dev/null | head -1)
+          echo "kernel .config = $CFG"
+          [ -n "$CFG" ] || { echo "FATAL: built kernel .config not found"; exit 1; }
+          grep -q "^CONFIG_NET_AIROHA_FLOW_STATS=y$" "$CFG" || { echo "FATAL: FLOW_STATS not =y"; exit 1; }
+          echo "OK: per-flow PPE counters compiled in"
 
       - name: Collect TF image and package list
         working-directory: owrt
